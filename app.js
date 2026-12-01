@@ -2750,9 +2750,9 @@ const REG_SEASON_LAST_WEEK = 14;
 const PLAYOFF_TEAMS = 6;
 const PLAYOFF_BYES = 2;
 const PLAYOFF_FIRST_WEEK = REG_SEASON_LAST_WEEK + 1;
-// Secondary tiebreaker is points against. true = MORE points against wins the
-// tie; flip to false if the league rule is fewer points against.
-const PA_TIEBREAK_HIGHER_WINS = true;
+// Secondary tiebreaker is points against: FEWER points against wins the tie
+// (confirmed league rule).
+const PA_TIEBREAK_HIGHER_WINS = false;
 const MAX_EXACT_GAMES = 15;   // 2^15 = 32,768 scenarios -- instant in a browser
 
 let _playoffCache = { key: null, value: null };
@@ -2938,7 +2938,7 @@ function renderPlayoffs() {
     }[pp.method];
     pictureHtml = `
       <p class="card-note" style="margin-bottom:12px;">${methodNote} Seeds shown are "if the season ended today." Records count completed weeks only.</p>
-      <div class="preview-grid">
+      <div class="po-stack">
         ${group('Clinched', ['bye', 'clinched'])}
         ${group('In the Hunt', ['hunt'])}
         ${group('Eliminated', ['out'])}
@@ -2946,11 +2946,18 @@ function renderPlayoffs() {
       <p class="card-note" style="margin-top:8px;">✅ clinched a playoff spot · 👑 clinched a first-round bye (top ${PLAYOFF_BYES}) · stat shows record and points for.</p>`;
   }
 
+  ensureBracketStyles();
   el.innerHTML = `
-    <h2 class="section-title">Playoff Picture</h2>
-    ${pictureHtml}
-    <h2 class="section-title">Playoff Bracket</h2>
-    ${pp.method === 'unknown' ? '<p class="card-note">The bracket appears once the playoff picture can be worked out.</p>' : renderBracketHtml(pp, seedOf)}
+    <div class="po-layout">
+      <div class="po-left">
+        <h2 class="section-title">Playoff Picture</h2>
+        ${pictureHtml}
+      </div>
+      <div class="po-right">
+        <h2 class="section-title">Playoff Bracket</h2>
+        ${pp.method === 'unknown' ? '<p class="card-note">The bracket appears once the playoff picture can be worked out.</p>' : renderBracketHtml(pp, seedOf)}
+      </div>
+    </div>
   `;
 }
 
@@ -2959,6 +2966,13 @@ function ensureBracketStyles() {
   const st = document.createElement('style');
   st.id = 'bracket-styles';
   st.textContent = `
+    .po-layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 28px; align-items: start; }
+    .po-stack { display: flex; flex-direction: column; gap: 12px; }
+    .po-stack .card { margin: 0; }
+    .po-stack .matchup-row { font-size: 15px; white-space: normal; align-items: center; }
+    .po-stack .matchup-row .name { white-space: normal; overflow: visible; }
+    .po-stack .matchup-row .stat { font-size: 13px; }
+    @media (max-width: 1000px) { .po-layout { grid-template-columns: 1fr; } }
     .bk-wrap { overflow-x: auto; padding-bottom: 8px; }
     .bk-inner { display: inline-flex; flex-direction: column; gap: 10px; min-width: max-content; }
     .bk-row { display: flex; align-items: flex-start; }
@@ -2990,21 +3004,16 @@ function ensureBracketStyles() {
   document.head.appendChild(st);
 }
 
-// A team's score for a bracket week: the real score once points are on the
-// board, otherwise the sum of its current starters' Sleeper projections.
-function bracketScore(rosterId, week) {
+// A team's score for a bracket week: the real score once that week's points
+// are on the board; until then, the team's regular-season scoring average
+// (completed weeks) as a placeholder.
+function bracketScore(rosterId, week, pp) {
   const c = state.current;
   const m = ((c.matchups_by_week || {})[String(week)] || []).find(x => x.roster_id === rosterId);
-  if (!m) return null;
-  if ((m.points || 0) > 0) return { value: m.points, actual: true };
-  const proj = (c.projections_by_week || {})[String(week)] || {};
-  let total = 0, n = 0;
-  (m.starters || []).forEach(pid => {
-    if (!pid || pid === '0') return;
-    const p = proj[String(pid)];
-    if (typeof p === 'number') { total += p; n++; }
-  });
-  return n ? { value: total, actual: false } : null;
+  if (m && (m.points || 0) > 0) return { value: m.points, actual: true };
+  const r = pp && pp.rec[rosterId];
+  const games = r ? r.wins + r.losses + r.ties : 0;
+  return games ? { value: r.pf / games, actual: false } : null;
 }
 
 function bracketAvatar(team) {
@@ -3039,7 +3048,7 @@ function renderBracketHtml(pp, seedOf) {
   const teamLine = (id, week, match) => {
     const t = teamByRosterId(id);
     const label = t ? liveTeamLabel(t) : `Roster ${id}`;
-    const sc = bracketScore(id, week);
+    const sc = bracketScore(id, week, pp);
     const won = match && match.w != null && match.w === id;
     const lost = match && match.w != null && match.w !== id;
     const seed = seedOf.get(id);
@@ -3047,7 +3056,7 @@ function renderBracketHtml(pp, seedOf) {
       <span class="bk-seed">${seed ? `#${seed}` : ''}</span>
       ${bracketAvatar(t)}
       <span class="bk-name" title="${label.replace(/"/g, '&quot;')}">${label}</span>
-      <span class="bk-score${sc && !sc.actual ? ' bk-proj' : ''}">${sc ? sc.value.toFixed(2) : ''}</span>
+      <span class="bk-score${sc && !sc.actual ? ' bk-proj' : ''}" title="${sc && !sc.actual ? 'Regular-season average' : ''}">${sc ? (sc.actual ? sc.value.toFixed(2) : sc.value.toFixed(1)) : ''}</span>
     </div>`;
   };
   const tbdLine = (from) => {
@@ -3098,7 +3107,7 @@ function renderBracketHtml(pp, seedOf) {
         : `Sleeper's bracket if the season ended today. It keeps changing until Week ${REG_SEASON_LAST_WEEK} is final.`)
     : `If the season ended today; Sleeper's official bracket replaces this once it's set.`;
 
-  return `${champ}<p class="card-note" style="margin-bottom:12px;">${note} Scores in grey italics are projections from each team's current starters; they turn into real scores once games start.</p>
+  return `${champ}<p class="card-note" style="margin-bottom:12px;">${note} Grey italic numbers are each team's regular-season scoring average, shown as a placeholder; they turn into real scores once that week's games start.</p>
     <div class="bk-wrap"><div class="bk-inner">
       <div class="bk-row">${header}</div>
       ${final ? node(final) : ''}
