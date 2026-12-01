@@ -2154,15 +2154,36 @@ function renderBestInShow() {
     return `<span class="tag tag-waiver">Waiver</span>`;
   };
 
+  // Did this roster's 1st-round pick leave the team (dropped or traded) and
+  // never come back? Walks the completed transactions in order, so a player
+  // dropped and later re-added counts as still on the roster.
+  const pickDeparture = (rosterId, playerId) => {
+    const pid = String(playerId);
+    let left = null;
+    [...(c.transactions || [])]
+      .sort((a, b) => (a.week - b.week) || ((a.status_updated || a.created || 0) - (b.status_updated || b.created || 0)))
+      .forEach(t => {
+        if (t.drops && t.drops[pid] == rosterId) left = { type: t.type, week: t.week };
+        if (t.adds && t.adds[pid] == rosterId) left = null;
+      });
+    return left;
+  };
+
   const cards = c.teams.map(t => {
     const rid = t.roster_id;
     const pick = round1ByRoster[rid];
+    const gone = pick ? pickDeparture(rid, pick.player_id) : null;
+    const goneTag = gone
+      ? (gone.type === 'trade'
+          ? `<span class="tag tag-trade">Traded Wk ${gone.week}</span>`
+          : `<span class="tag tag-waiver">Dropped Wk ${gone.week}</span>`)
+      : '';
     const totals = pointsByRosterPlayer[rid] || {};
     let bestPid = null, bestPts = -Infinity;
     Object.entries(totals).forEach(([pid, pts]) => { if (pts > bestPts) { bestPts = pts; bestPid = pid; } });
 
     const pickRow = pick
-      ? `<div class="bis-row"><span class="label">1st Rd Pick</span><span class="val">${playerName(pick.player_id)} — ${(totals[pick.player_id] || 0).toFixed(1)} pts</span></div>`
+      ? `<div class="bis-row"><span class="label">1st Rd Pick</span><span class="val">${playerName(pick.player_id)} — ${(totals[pick.player_id] || 0).toFixed(1)} pts${gone ? ' while on roster' : ''}${goneTag}</span></div>`
       : `<div class="bis-row"><span class="label">1st Rd Pick</span><span class="val">—</span></div>`;
 
     const bestRow = bestPid
@@ -2178,7 +2199,7 @@ function renderBestInShow() {
 
   el.innerHTML = `
     <h2 class="section-title">Best In Show — ${c.season}</h2>
-    <p class="card-note" style="margin-bottom:16px;">Each team's 1st round draft pick and top-scoring player so far, with running point totals.</p>
+    <p class="card-note" style="margin-bottom:16px;">Each team's 1st round draft pick and top-scoring player so far, with running point totals. A 1st-rounder who was dropped or traded is tagged with the week he left, and his total only counts points scored while on that roster.</p>
     <div class="bis-grid">${cards}</div>
   `;
 }
