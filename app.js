@@ -3010,7 +3010,9 @@ function renderBracketHtml(pp, seedOf) {
   }).join('');
 
   const note = sleeperReady
-    ? `Official bracket from Sleeper.`
+    ? (pp.method === 'final'
+        ? `Official bracket from Sleeper.`
+        : `Sleeper's bracket if the season ended today. It keeps changing until Week ${REG_SEASON_LAST_WEEK} is final.`)
     : (pp.method === 'final'
         ? `Seeds are final. Sleeper hasn't published its official bracket in this pull yet, so semifinal pairings assume no re-seeding (the 1 seed plays the 4/5 winner). Run Force Update once Sleeper sets the bracket.`
         : `If the season ended today. Semifinal pairings assume no re-seeding (the 1 seed plays the 4/5 winner); Sleeper's official bracket replaces this once it's set.`);
