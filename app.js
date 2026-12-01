@@ -2954,71 +2954,156 @@ function renderPlayoffs() {
   `;
 }
 
+function ensureBracketStyles() {
+  if (document.getElementById('bracket-styles')) return;
+  const st = document.createElement('style');
+  st.id = 'bracket-styles';
+  st.textContent = `
+    .bk-wrap { overflow-x: auto; padding-bottom: 8px; }
+    .bk-inner { display: inline-flex; flex-direction: column; gap: 10px; min-width: max-content; }
+    .bk-row { display: flex; align-items: flex-start; }
+    .bk-col-head { flex: 0 0 290px; width: 290px; text-align: center; font-size: 0.8rem; opacity: 0.8; }
+    .bk-gap { width: 30px; flex: 0 0 30px; }
+    .bk-node { display: flex; align-items: center; }
+    .bk-kids { display: flex; flex-direction: column; }
+    .bk-kid { padding: 7px 0; }
+    .bk-link { position: relative; width: 30px; flex: 0 0 30px; align-self: stretch; }
+    .bk-link::before { content: ''; position: absolute; left: 0; width: 15px; top: 25%; bottom: 25%; border: 1px solid var(--felt-line); border-left: none; }
+    .bk-link::after { content: ''; position: absolute; left: 15px; right: 0; top: 50%; border-top: 1px solid var(--felt-line); }
+    .bk-card { flex: 0 0 auto; width: 290px; min-width: 290px; max-width: 290px; box-sizing: border-box; min-height: 104px; margin: 0; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+    .bk-title { font-size: 0.75rem; text-align: center; opacity: 0.8; }
+    .bk-final .bk-title { font-size: 0.85rem; opacity: 1; font-weight: 600; }
+    .bk-team { display: flex; align-items: center; gap: 6px; min-height: 28px; }
+    .bk-av { width: 26px; height: 26px; border-radius: 50%; flex: 0 0 26px; object-fit: cover; }
+    .bk-av-blank { display: inline-flex; align-items: center; justify-content: center; background: var(--felt); border: 1px solid var(--felt-line); font-size: 0.75rem; }
+    .bk-name { flex: 1; min-width: 0; overflow: hidden; font-size: 0.85rem; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: break-word; }
+    .bk-seed { opacity: 0.6; font-size: 0.72rem; flex: 0 0 18px; text-align: right; }
+    .bk-sub { display: block; -webkit-line-clamp: 1; font-size: 0.72rem; opacity: 0.65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bk-score { font-family: 'IBM Plex Mono', monospace; font-size: 0.85rem; }
+    .bk-proj { opacity: 0.6; font-style: italic; }
+    .bk-won .bk-name { font-weight: 700; }
+    .bk-won .bk-score { color: var(--win); font-weight: 700; }
+    .bk-lost { opacity: 0.5; }
+    .bk-bye { text-align: center; font-size: 0.75rem; letter-spacing: 0.08em; opacity: 0.7; }
+    .bk-champ { font-size: 1rem; margin: 0 0 12px; }
+  `;
+  document.head.appendChild(st);
+}
+
+// A team's score for a bracket week: the real score once points are on the
+// board, otherwise the sum of its current starters' Sleeper projections.
+function bracketScore(rosterId, week) {
+  const c = state.current;
+  const m = ((c.matchups_by_week || {})[String(week)] || []).find(x => x.roster_id === rosterId);
+  if (!m) return null;
+  if ((m.points || 0) > 0) return { value: m.points, actual: true };
+  const proj = (c.projections_by_week || {})[String(week)] || {};
+  let total = 0, n = 0;
+  (m.starters || []).forEach(pid => {
+    if (!pid || pid === '0') return;
+    const p = proj[String(pid)];
+    if (typeof p === 'number') { total += p; n++; }
+  });
+  return n ? { value: total, actual: false } : null;
+}
+
+function bracketAvatar(team) {
+  const id = team && team.avatar;
+  return id
+    ? `<img class="bk-av" src="https://sleepercdn.com/avatars/thumbs/${id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
+    : `<span class="bk-av bk-av-blank">?</span>`;
+}
+
 function renderBracketHtml(pp, seedOf) {
+  ensureBracketStyles();
   const c = state.current;
   const sb = Array.isArray(c.winners_bracket) ? c.winners_bracket : [];
   const sleeperReady = sb.some(m => m.r === 1 && m.t1 != null);
   const s = pp.seeds;
+  // Projected layout matches Sleeper's (confirmed against this league's
+  // Sleeper bracket): no re-seeding, 1 seed gets the 4/5 winner, plus 5th-
+  // and 3rd-place games.
   const matches = sleeperReady ? sb : [
-    { r: 1, m: 1, t1: s[2], t2: s[5] },
-    { r: 1, m: 2, t1: s[3], t2: s[4] },
-    { r: 2, m: 3, t1: s[0], t2: null, t2_from: { w: 2 } },
-    { r: 2, m: 4, t1: s[1], t2: null, t2_from: { w: 1 } },
-    { r: 3, m: 5, t1: null, t2: null, t1_from: { w: 3 }, t2_from: { w: 4 }, p: 1 },
+    { r: 1, m: 1, t1: s[3], t2: s[4] },
+    { r: 1, m: 2, t1: s[2], t2: s[5] },
+    { r: 2, m: 3, t1: s[0], t2: null, t2_from: { w: 1 } },
+    { r: 2, m: 4, t1: s[1], t2: null, t2_from: { w: 2 } },
+    { r: 2, m: 5, t1: null, t2: null, t1_from: { l: 1 }, t2_from: { l: 2 }, p: 5 },
+    { r: 3, m: 6, t1: null, t2: null, t1_from: { w: 3 }, t2_from: { w: 4 }, p: 1 },
+    { r: 3, m: 7, t1: null, t2: null, t1_from: { l: 3 }, t2_from: { l: 4 }, p: 3 },
   ];
+  const byM = new Map(matches.map(m => [m.m, m]));
+  const weekOf = (r) => PLAYOFF_FIRST_WEEK + r - 1;
+  const shortName = (id) => (teamByRosterId(id) || {}).team_name || `Roster ${id}`;
 
-  const pointsFor = (id, week) => {
-    const m = ((c.matchups_by_week || {})[String(week)] || []).find(x => x.roster_id === id);
-    return m && (m.points || 0) > 0 ? m.points.toFixed(1) : '';
+  const teamLine = (id, week, match) => {
+    const t = teamByRosterId(id);
+    const label = t ? liveTeamLabel(t) : `Roster ${id}`;
+    const sc = bracketScore(id, week);
+    const won = match && match.w != null && match.w === id;
+    const lost = match && match.w != null && match.w !== id;
+    const seed = seedOf.get(id);
+    return `<div class="bk-team${won ? ' bk-won' : ''}${lost ? ' bk-lost' : ''}">
+      <span class="bk-seed">${seed ? `#${seed}` : ''}</span>
+      ${bracketAvatar(t)}
+      <span class="bk-name" title="${label.replace(/"/g, '&quot;')}">${label}</span>
+      <span class="bk-score${sc && !sc.actual ? ' bk-proj' : ''}">${sc ? sc.value.toFixed(2) : ''}</span>
+    </div>`;
   };
-  const slot = (match, which) => {
-    const id = match[which];
-    const week = PLAYOFF_FIRST_WEEK + match.r - 1;
-    if (id != null) {
-      const t = teamByRosterId(id);
-      const won = match.w != null && match.w === id;
-      const lost = match.w != null && match.w !== id;
-      const seed = seedOf.get(id);
-      return `<div class="matchup-row" style="${lost ? 'opacity:0.55;' : ''}"><span class="name">${won ? '<strong>' : ''}${seed ? `#${seed} ` : ''}${t ? liveTeamLabel(t) : `Roster ${id}`}${won ? ' ✓</strong>' : ''}</span><span class="stat">${pointsFor(id, week)}</span></div>`;
-    }
-    const from = match[`${which}_from`];
-    const text = from ? (from.w != null ? `Winner of Game ${from.w}` : `Loser of Game ${from.l}`) : 'TBD';
-    return `<div class="matchup-row"><span class="name card-note">${text}</span><span class="stat"></span></div>`;
+  const tbdLine = (from) => {
+    const src = from ? byM.get(from.w != null ? from.w : from.l) : null;
+    const kind = from && from.w != null ? 'Winner' : 'Loser';
+    const names = src && src.t1 != null && src.t2 != null ? `${shortName(src.t1)} / ${shortName(src.t2)}` : '';
+    const sub = src ? `${kind} of Game ${src.m}${names ? `: ${names}` : ''}` : '';
+    return `<div class="bk-team"><span class="bk-seed"></span><span class="bk-av bk-av-blank">?</span><span class="bk-name">TBD${sub ? `<span class="bk-sub" title="${sub.replace(/"/g, '&quot;')}">${sub}</span>` : ''}</span><span class="bk-score"></span></div>`;
+  };
+  const title = (m) => m.p === 1 ? '🏆 Championship' : m.p === 3 ? '3rd Place' : m.p === 5 ? '5th Place' : `Game ${m.m}`;
+  const card = (m) => `<div class="card bk-card${m.p === 1 ? ' bk-final' : ''}">
+      <div class="bk-title">${title(m)}</div>
+      ${['t1', 't2'].map(k => m[k] != null ? teamLine(m[k], weekOf(m.r), m) : tbdLine(m[`${k}_from`])).join('')}
+    </div>`;
+  const byeCard = (id, week) => `<div class="card bk-card">
+      ${teamLine(id, week, null)}
+      <div class="bk-bye">BYE</div>
+    </div>`;
+
+  // Draw the winners' path as a tree from the championship back to Round 1,
+  // so each game sits between the two games (or bye) that feed it.
+  const node = (m) => {
+    const kids = [];
+    ['t1', 't2'].forEach(k => {
+      const from = m[`${k}_from`];
+      if (from && from.w != null && byM.get(from.w)) kids.push(node(byM.get(from.w)));
+      else if (m[k] != null && m.r > 1) kids.push(byeCard(m[k], weekOf(m.r - 1)));
+    });
+    if (!kids.length) return card(m);
+    return `<div class="bk-node"><div class="bk-kids">${kids.map(k => `<div class="bk-kid">${k}</div>`).join('')}</div><div class="bk-link"></div>${card(m)}</div>`;
   };
 
   const rounds = Array.from(new Set(matches.map(m => m.r))).sort((a, b) => a - b);
   const maxR = Math.max(...rounds);
-  const roundName = (r) => r === maxR ? 'Championship' : (r === maxR - 1 ? 'Semifinals' : `Round ${r}`);
-  const placeName = (p) => p === 1 ? '🏆 Championship' : (p ? `${p}${p === 3 ? 'rd' : 'th'} place game` : '');
+  const final = matches.find(m => m.p === 1) || matches.find(m => m.r === maxR);
+  const placement = matches.filter(m => m.p && m.p !== 1);
 
-  const byes = s.slice(0, PLAYOFF_BYES);
-  const columns = rounds.map(r => {
-    const games = matches.filter(m => m.r === r).sort((a, b) => (a.p || 0) - (b.p || 0) || a.m - b.m);
-    const byeCard = r === 1 ? `<div class="card"><div class="card-note">First-round bye</div>${byes.map(id => {
-      const t = teamByRosterId(id);
-      return `<div class="matchup-row"><span class="name">#${seedOf.get(id)} ${t ? liveTeamLabel(t) : `Roster ${id}`} 👑</span><span class="stat"></span></div>`;
+  const header = rounds.map((r, i) => `${i ? '<div class="bk-gap"></div>' : ''}<div class="bk-col-head">Week ${weekOf(r)}${r === maxR ? ' · Final' : r === maxR - 1 ? ' · Semis' : ' · Round 1'}</div>`).join('');
+  const placementRow = placement.length ? `<div class="bk-row">${rounds.map((r, i) => {
+      const games = placement.filter(m => m.r === r);
+      return `${i ? '<div class="bk-gap"></div>' : ''}<div style="flex:0 0 290px; width:290px; display:flex; flex-direction:column; gap:14px;">${games.map(card).join('')}</div>`;
     }).join('')}</div>` : '';
-    return `<div style="flex:1 0 240px; display:flex; flex-direction:column; gap:10px;">
-      <div class="section-title" style="margin:0;">${roundName(r)} · Week ${PLAYOFF_FIRST_WEEK + r - 1}</div>
-      ${games.map(m => `<div class="card matchup-card">
-        <div class="card-note">Game ${m.m}${m.p ? ` · ${placeName(m.p)}` : ''}</div>
-        ${slot(m, 't1')}
-        ${slot(m, 't2')}
-      </div>`).join('')}
-      ${byeCard}
-    </div>`;
-  }).join('');
 
+  const champ = final && final.w != null ? `<p class="bk-champ">🏆 Champion: <strong>${liveTeamLabel(teamByRosterId(final.w) || { team_name: `Roster ${final.w}` })}</strong></p>` : '';
   const note = sleeperReady
     ? (pp.method === 'final'
         ? `Official bracket from Sleeper.`
         : `Sleeper's bracket if the season ended today. It keeps changing until Week ${REG_SEASON_LAST_WEEK} is final.`)
-    : (pp.method === 'final'
-        ? `Seeds are final. Sleeper hasn't published its official bracket in this pull yet, so semifinal pairings assume no re-seeding (the 1 seed plays the 4/5 winner). Run Force Update once Sleeper sets the bracket.`
-        : `If the season ended today. Semifinal pairings assume no re-seeding (the 1 seed plays the 4/5 winner); Sleeper's official bracket replaces this once it's set.`);
+    : `If the season ended today; Sleeper's official bracket replaces this once it's set.`;
 
-  return `<p class="card-note" style="margin-bottom:12px;">${note}</p>
-    <div style="display:flex; gap:14px; overflow-x:auto; padding-bottom:6px;">${columns}</div>`;
+  return `${champ}<p class="card-note" style="margin-bottom:12px;">${note} Scores in grey italics are projections from each team's current starters; they turn into real scores once games start.</p>
+    <div class="bk-wrap"><div class="bk-inner">
+      <div class="bk-row">${header}</div>
+      ${final ? node(final) : ''}
+      ${placementRow}
+    </div></div>`;
 }
 
 document.getElementById('tabs').addEventListener('click', (e) => {
