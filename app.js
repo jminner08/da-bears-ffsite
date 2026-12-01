@@ -48,6 +48,7 @@ async function loadData() {
   renderBenchScores();
   renderBestInShow();
   renderWaiversTrades();
+  renderPlayoffs();
   renderSetup();
 }
 
@@ -184,6 +185,12 @@ async function fetchSleeperLive(leagueId) {
     } catch (e) { /* projections are best-effort; Eberflus just skips this week */ }
   }
 
+  // Sleeper's official winners bracket, for the Playoffs tab. Best-effort:
+  // before Sleeper builds the bracket this is empty, and the tab shows a
+  // projected bracket from current seeds instead.
+  let winners_bracket = [];
+  try { winners_bracket = await getJson(`${base}/league/${leagueId}/winners_bracket`) || []; } catch (e) { winners_bracket = []; }
+
   // Current NFL week/season type, so Power Rankings can tell which weeks are
   // actually FINAL (a week with games still in progress isn't final yet).
   let nflState = null;
@@ -243,6 +250,7 @@ async function fetchSleeperLive(leagueId) {
     draft_picks,
     transactions,
     players,
+    winners_bracket,
     nfl_week: nflState ? nflState.week : null,
     nfl_season_type: nflState ? nflState.season_type : null,
     nfl_season: nflState ? nflState.season : null,
@@ -281,6 +289,7 @@ async function handleForceUpdate() {
     renderAwards();
     renderBenchScores();
     renderWaiversTrades();
+    renderPlayoffs();
     renderSetup();
     let note = autoLockMsg ? ` · ${autoLockMsg}` : '';
     setUpdateMsg(`Updated from Sleeper at ${data.fetched_at}.${note} · publishing…`, 'ok');
@@ -465,8 +474,7 @@ function renderCurrent() {
     el.innerHTML = `
       <div class="empty-state">
         <div class="display">No live season pulled yet</div>
-        <p>Run the Sleeper import script to pull this season's standings and matchups.</p>
-        <p class="card-note">See the "Update Data" tab for the exact command.</p>
+        <p>The commissioner hasn't published this season's data yet. Check back soon.</p>
       </div>`;
     return;
   }
@@ -474,7 +482,7 @@ function renderCurrent() {
   const rows = state.current.teams.map((t, i) => `
     <tr class="${i === 0 ? 'rank-1' : ''}${i === 5 ? ' playoff-cutoff' : ''}">
       <td data-sort-value="${i + 1}">${i + 1}</td>
-      <td class="name-cell">${liveTeamLabel(t)}</td>
+      <td class="name-cell">${liveTeamLabel(t)}${playoffIcon(t.roster_id)}</td>
       <td data-sort-value="${t.wins ?? 0}">${t.wins ?? 0}-${t.losses ?? 0}${t.ties ? `-${t.ties}` : ''}</td>
       <td data-sort-value="${t.fpts ?? 0}">${(t.fpts ?? 0).toFixed(1)}</td>
       <td data-sort-value="${t.fpts_against ?? 0}">${(t.fpts_against ?? 0).toFixed(1)}</td>
@@ -539,7 +547,7 @@ function renderCurrent() {
 
   el.innerHTML = `
     <h2 class="section-title">Current Standings</h2>
-    <p class="card-note" style="margin-bottom:12px;">Orange line marks the playoff cutoff (top 6).</p>
+    <p class="card-note" style="margin-bottom:12px;">Orange line marks the playoff cutoff (top 6).${playoffLegend()}</p>
     <table class="sortable">
       <thead><tr>
         <th data-sort-key="rank" data-sort-type="num">#</th>
@@ -561,7 +569,7 @@ function renderWeeklyPreview() {
     el.innerHTML = `
       <div class="empty-state">
         <div class="display">No live season pulled yet</div>
-        <p>Run the Sleeper import script (or Force Update on the Administration tab) to pull this season's data.</p>
+        <p>The commissioner hasn't published this season's data yet. Check back soon.</p>
       </div>`;
     return;
   }
@@ -802,7 +810,7 @@ function renderPowerRankingsSection() {
     return `<tr class="${i === 0 ? 'rank-1' : ''}">
       <td data-sort-value="${rank}">${rank}</td>
       <td data-sort-value="${prevRankById.has(id) ? (prevRankById.get(id) - rank) : 999}">${movementCell(id, rank)}</td>
-      <td class="name-cell">${label}</td>
+      <td class="name-cell">${label}${isLive ? playoffIcon(r.team.roster_id) : ''}</td>
       <td data-sort-value="${r.wins ?? 0}">${r.wins ?? 0}-${r.losses ?? 0}${r.ties ? `-${r.ties}` : ''}</td>
       <td data-sort-value="${r.seasonAvg}">${r.seasonAvg.toFixed(1)}</td>
       <td data-sort-value="${r.recentAvg}">${r.recentAvg.toFixed(1)}</td>
@@ -2722,6 +2730,293 @@ function renderRockyAdmin(year, weeks) {
       setTimeout(() => { if (msg.textContent === '✓ Saved') msg.textContent = ''; }, 3000);
     }
   });
+}
+
+/* ---------------- Playoffs ----------------
+   League format (confirmed by the commissioner): 6 teams make the playoffs,
+   the top 2 seeds get a first-round bye, Week 14 is the last regular-season
+   week. Ties in the standings go to points for, then points against.
+
+   Clinch math: with 15 or fewer regular-season games left (the last 3
+   weeks), every possible win/loss combination is checked. Future points-for
+   can't be known, so a team is only "clinched" if it's in even when it LOSES
+   every tiebreaker, and only "eliminated" if it's out even when it WINS every
+   tiebreaker. With more games left than that, a quicker best/worst-case
+   check is used instead -- it can only call a clinch or elimination that's
+   genuinely locked, never a wrong one. Once the regular season is over, the
+   real points-for / points-against tiebreakers set the final seeds. */
+
+const REG_SEASON_LAST_WEEK = 14;
+const PLAYOFF_TEAMS = 6;
+const PLAYOFF_BYES = 2;
+const PLAYOFF_FIRST_WEEK = REG_SEASON_LAST_WEEK + 1;
+// Secondary tiebreaker is points against. true = MORE points against wins the
+// tie; flip to false if the league rule is fewer points against.
+const PA_TIEBREAK_HIGHER_WINS = true;
+const MAX_EXACT_GAMES = 15;   // 2^15 = 32,768 scenarios -- instant in a browser
+
+let _playoffCache = { key: null, value: null };
+
+function playoffSeedCompare(a, b) {
+  return (b.pts2 - a.pts2) || (b.pf - a.pf) || (PA_TIEBREAK_HIGHER_WINS ? b.pa - a.pa : a.pa - b.pa);
+}
+
+function computePlayoffPicture() {
+  const c = state.current;
+  if (!c || !Array.isArray(c.teams) || !c.matchups_by_week) return null;
+  const key = String(c.fetched_ts || c.fetched_at || '');
+  if (key && _playoffCache.key === key) return _playoffCache.value;
+
+  const ids = c.teams.map(t => t.roster_id);
+  const rec = {};
+  ids.forEach(id => { rec[id] = { roster_id: id, wins: 0, losses: 0, ties: 0, pts2: 0, pf: 0, pa: 0 }; });
+
+  const pairsOf = (wk) => {
+    const byMatchup = {};
+    (wk || []).forEach(m => { (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
+    return Object.values(byMatchup).filter(p => p.length === 2);
+  };
+
+  // Records from COMPLETED regular-season weeks only (same rule Power
+  // Rankings uses), so a week still being played never counts yet.
+  const completed = completedWeeksList().filter(w => w <= REG_SEASON_LAST_WEEK);
+  completed.forEach(w => {
+    pairsOf(c.matchups_by_week[String(w)]).forEach(([a, b]) => {
+      const ra = rec[a.roster_id], rb = rec[b.roster_id];
+      if (!ra || !rb) return;
+      const as = a.points || 0, bs = b.points || 0;
+      ra.pf += as; ra.pa += bs; rb.pf += bs; rb.pa += as;
+      if (as > bs) { ra.wins++; rb.losses++; ra.pts2 += 2; }
+      else if (bs > as) { rb.wins++; ra.losses++; rb.pts2 += 2; }
+      else { ra.ties++; rb.ties++; ra.pts2++; rb.pts2++; }
+    });
+  });
+
+  // Every regular-season game not yet final is still up for grabs.
+  const games = [], remainingWeeks = [], missingWeeks = [];
+  for (let w = 1; w <= REG_SEASON_LAST_WEEK; w++) {
+    if (completed.includes(w)) continue;
+    const pairs = pairsOf(c.matchups_by_week[String(w)]);
+    if (pairs.length * 2 < ids.length) { missingWeeks.push(w); continue; }
+    remainingWeeks.push(w);
+    pairs.forEach(([a, b]) => games.push([a.roster_id, b.roster_id]));
+  }
+
+  const seeds = Object.values(rec).sort(playoffSeedCompare).map(r => r.roster_id);
+  const status = {};
+  let method;
+
+  if (missingWeeks.length) {
+    method = 'unknown';
+  } else if (!games.length) {
+    method = 'final';
+    seeds.forEach((id, i) => { status[id] = i < PLAYOFF_BYES ? 'bye' : (i < PLAYOFF_TEAMS ? 'clinched' : 'out'); });
+  } else {
+    const n = ids.length;
+    const idx = new Map(ids.map((id, i) => [id, i]));
+    const base = ids.map(id => rec[id].pts2);
+    const g = games.map(([a, b]) => [idx.get(a), idx.get(b)]);
+    const worstRank = new Array(n).fill(1);       // worst finish seen (tiebreaks lost)
+    const bestRank = new Array(n).fill(Infinity); // best finish seen (tiebreaks won)
+
+    const score = (pts) => {
+      for (let i = 0; i < n; i++) {
+        let ge = 0, gt = 0;
+        for (let j = 0; j < n; j++) {
+          if (j === i) continue;
+          if (pts[j] >= pts[i]) ge++;
+          if (pts[j] > pts[i]) gt++;
+        }
+        if (ge + 1 > worstRank[i]) worstRank[i] = ge + 1;
+        if (gt + 1 < bestRank[i]) bestRank[i] = gt + 1;
+      }
+    };
+
+    if (g.length <= MAX_EXACT_GAMES) {
+      method = 'exact';
+      const pts = base.slice();
+      const total = 1 << g.length;
+      for (let mask = 0; mask < total; mask++) {
+        for (let i = 0; i < n; i++) pts[i] = base[i];
+        for (let k = 0; k < g.length; k++) pts[(mask >> k) & 1 ? g[k][0] : g[k][1]] += 2;
+        score(pts);
+      }
+    } else {
+      method = 'bounds';
+      const left = new Array(n).fill(0);
+      g.forEach(([a, b]) => { left[a]++; left[b]++; });
+      for (let i = 0; i < n; i++) {
+        const myMin = base[i], myMax = base[i] + 2 * left[i];
+        let couldPass = 0, alreadyAhead = 0;
+        for (let j = 0; j < n; j++) {
+          if (j === i) continue;
+          if (base[j] + 2 * left[j] >= myMin) couldPass++;
+          if (base[j] > myMax) alreadyAhead++;
+        }
+        worstRank[i] = couldPass + 1;
+        bestRank[i] = alreadyAhead + 1;
+      }
+    }
+
+    ids.forEach((id, i) => {
+      if (worstRank[i] <= PLAYOFF_BYES) status[id] = 'bye';
+      else if (worstRank[i] <= PLAYOFF_TEAMS) status[id] = 'clinched';
+      else if (bestRank[i] > PLAYOFF_TEAMS) status[id] = 'out';
+      else status[id] = 'hunt';
+    });
+  }
+
+  const value = { method, status, seeds, rec, games: games.length, remainingWeeks, missingWeeks };
+  _playoffCache = { key, value };
+  return value;
+}
+
+function playoffIcon(rosterId) {
+  const pp = computePlayoffPicture();
+  if (!pp || pp.method === 'unknown') return '';
+  const s = pp.status[rosterId];
+  if (s === 'bye') return ` <span title="Clinched a playoff spot and a first-round bye">✅👑</span>`;
+  if (s === 'clinched') return ` <span title="Clinched a playoff spot">✅</span>`;
+  return '';
+}
+
+function playoffLegend() {
+  const pp = computePlayoffPicture();
+  if (!pp || pp.method === 'unknown') return '';
+  const any = Object.values(pp.status).some(s => s === 'bye' || s === 'clinched');
+  return any ? ' ✅ clinched a playoff spot · 👑 clinched a first-round bye. Full picture on the Playoffs tab.' : '';
+}
+
+function teamByRosterId(id) {
+  return (state.current?.teams || []).find(t => t.roster_id === id) || null;
+}
+
+function playoffRecordText(r) {
+  return `${r.wins}-${r.losses}${r.ties ? `-${r.ties}` : ''}`;
+}
+
+function renderPlayoffs() {
+  const el = document.getElementById('panel-playoffs');
+  if (!el) return;
+  if (!state.current) {
+    el.innerHTML = `
+      <div class="empty-state">
+        <div class="display">No live season pulled yet</div>
+        <p>The commissioner hasn't published this season's data yet. Check back soon.</p>
+      </div>`;
+    return;
+  }
+
+  const pp = computePlayoffPicture();
+  if (!pp) { el.innerHTML = ''; return; }
+
+  const seedOf = new Map(pp.seeds.map((id, i) => [id, i + 1]));
+  const lineFor = (id) => {
+    const t = teamByRosterId(id);
+    const r = pp.rec[id];
+    return `<div class="matchup-row"><span class="name">#${seedOf.get(id)} ${t ? liveTeamLabel(t) : `Roster ${id}`}${playoffIcon(id)}</span><span class="stat">${playoffRecordText(r)} · ${r.pf.toFixed(1)}</span></div>`;
+  };
+
+  let pictureHtml;
+  if (pp.method === 'unknown') {
+    pictureHtml = `<p class="card-note">Can't work out the playoff picture yet: Sleeper hasn't supplied matchups for Week ${pp.missingWeeks.join(', ')}.</p>`;
+  } else {
+    const group = (title, keys) => {
+      const list = pp.seeds.filter(id => keys.includes(pp.status[id]));
+      return `<div class="card">
+        <div class="section-title" style="margin-top:0;">${title}</div>
+        ${list.length ? list.map(lineFor).join('') : `<p class="card-note">Nobody yet.</p>`}
+      </div>`;
+    };
+    const weeksLeft = pp.remainingWeeks.length
+      ? `Week${pp.remainingWeeks.length > 1 ? 's' : ''} ${pp.remainingWeeks.join(', ')}`
+      : '';
+    const methodNote = {
+      final: `The regular season is complete, so these seeds are final (ties broken by points for, then points against).`,
+      exact: `Checked every possible result of the ${pp.games} regular-season games left (${weeksLeft}): ${(2 ** pp.games).toLocaleString()} scenarios. A team counts as clinched only if it gets in even when it loses every points-for tiebreaker, and as eliminated only if it misses even when it wins every one.`,
+      bounds: `${pp.games} regular-season games are left (${weeksLeft}), so this uses a quick best/worst-case check. It only calls a clinch or an elimination that's already locked; a full scenario check takes over in the last 3 weeks.`,
+    }[pp.method];
+    pictureHtml = `
+      <p class="card-note" style="margin-bottom:12px;">${methodNote} Seeds shown are "if the season ended today." Records count completed weeks only.</p>
+      <div class="preview-grid">
+        ${group('Clinched', ['bye', 'clinched'])}
+        ${group('In the Hunt', ['hunt'])}
+        ${group('Eliminated', ['out'])}
+      </div>
+      <p class="card-note" style="margin-top:8px;">✅ clinched a playoff spot · 👑 clinched a first-round bye (top ${PLAYOFF_BYES}) · stat shows record and points for.</p>`;
+  }
+
+  el.innerHTML = `
+    <h2 class="section-title">Playoff Picture</h2>
+    ${pictureHtml}
+    <h2 class="section-title">Playoff Bracket</h2>
+    ${pp.method === 'unknown' ? '<p class="card-note">The bracket appears once the playoff picture can be worked out.</p>' : renderBracketHtml(pp, seedOf)}
+  `;
+}
+
+function renderBracketHtml(pp, seedOf) {
+  const c = state.current;
+  const sb = Array.isArray(c.winners_bracket) ? c.winners_bracket : [];
+  const sleeperReady = sb.some(m => m.r === 1 && m.t1 != null);
+  const s = pp.seeds;
+  const matches = sleeperReady ? sb : [
+    { r: 1, m: 1, t1: s[2], t2: s[5] },
+    { r: 1, m: 2, t1: s[3], t2: s[4] },
+    { r: 2, m: 3, t1: s[0], t2: null, t2_from: { w: 2 } },
+    { r: 2, m: 4, t1: s[1], t2: null, t2_from: { w: 1 } },
+    { r: 3, m: 5, t1: null, t2: null, t1_from: { w: 3 }, t2_from: { w: 4 }, p: 1 },
+  ];
+
+  const pointsFor = (id, week) => {
+    const m = ((c.matchups_by_week || {})[String(week)] || []).find(x => x.roster_id === id);
+    return m && (m.points || 0) > 0 ? m.points.toFixed(1) : '';
+  };
+  const slot = (match, which) => {
+    const id = match[which];
+    const week = PLAYOFF_FIRST_WEEK + match.r - 1;
+    if (id != null) {
+      const t = teamByRosterId(id);
+      const won = match.w != null && match.w === id;
+      const lost = match.w != null && match.w !== id;
+      const seed = seedOf.get(id);
+      return `<div class="matchup-row" style="${lost ? 'opacity:0.55;' : ''}"><span class="name">${won ? '<strong>' : ''}${seed ? `#${seed} ` : ''}${t ? liveTeamLabel(t) : `Roster ${id}`}${won ? ' ✓</strong>' : ''}</span><span class="stat">${pointsFor(id, week)}</span></div>`;
+    }
+    const from = match[`${which}_from`];
+    const text = from ? (from.w != null ? `Winner of Game ${from.w}` : `Loser of Game ${from.l}`) : 'TBD';
+    return `<div class="matchup-row"><span class="name card-note">${text}</span><span class="stat"></span></div>`;
+  };
+
+  const rounds = Array.from(new Set(matches.map(m => m.r))).sort((a, b) => a - b);
+  const maxR = Math.max(...rounds);
+  const roundName = (r) => r === maxR ? 'Championship' : (r === maxR - 1 ? 'Semifinals' : `Round ${r}`);
+  const placeName = (p) => p === 1 ? '🏆 Championship' : (p ? `${p}${p === 3 ? 'rd' : 'th'} place game` : '');
+
+  const byes = s.slice(0, PLAYOFF_BYES);
+  const columns = rounds.map(r => {
+    const games = matches.filter(m => m.r === r).sort((a, b) => (a.p || 0) - (b.p || 0) || a.m - b.m);
+    const byeCard = r === 1 ? `<div class="card"><div class="card-note">First-round bye</div>${byes.map(id => {
+      const t = teamByRosterId(id);
+      return `<div class="matchup-row"><span class="name">#${seedOf.get(id)} ${t ? liveTeamLabel(t) : `Roster ${id}`} 👑</span><span class="stat"></span></div>`;
+    }).join('')}</div>` : '';
+    return `<div style="flex:1 0 240px; display:flex; flex-direction:column; gap:10px;">
+      <div class="section-title" style="margin:0;">${roundName(r)} · Week ${PLAYOFF_FIRST_WEEK + r - 1}</div>
+      ${games.map(m => `<div class="card matchup-card">
+        <div class="card-note">Game ${m.m}${m.p ? ` · ${placeName(m.p)}` : ''}</div>
+        ${slot(m, 't1')}
+        ${slot(m, 't2')}
+      </div>`).join('')}
+      ${byeCard}
+    </div>`;
+  }).join('');
+
+  const note = sleeperReady
+    ? `Official bracket from Sleeper.`
+    : (pp.method === 'final'
+        ? `Seeds are final. Sleeper hasn't published its official bracket in this pull yet, so semifinal pairings assume no re-seeding (the 1 seed plays the 4/5 winner). Run Force Update once Sleeper sets the bracket.`
+        : `If the season ended today. Semifinal pairings assume no re-seeding (the 1 seed plays the 4/5 winner); Sleeper's official bracket replaces this once it's set.`);
+
+  return `<p class="card-note" style="margin-bottom:12px;">${note}</p>
+    <div style="display:flex; gap:14px; overflow-x:auto; padding-bottom:6px;">${columns}</div>`;
 }
 
 document.getElementById('tabs').addEventListener('click', (e) => {
