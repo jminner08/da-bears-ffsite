@@ -2706,5 +2706,188 @@
       },
       "dataWeek": 13
     }
+  },
+  "2026:15": {
+    "lockedAt": "12/15/2026, 8:01:50 AM (auto)",
+    "previews": [
+      {
+        "teamA": "Magic Mike 🕺🏼 (Micah)",
+        "teamB": "Fernandolorian (Austin)",
+        "rosterA": 5,
+        "rosterB": 7,
+        "projA": 122.70700000000001,
+        "projB": 151.18150000000003,
+        "probA": 28.451179170137266,
+        "probB": 71.54882082986273,
+        "margin": 28.47450000000002,
+        "fallbackA": false,
+        "fallbackB": false,
+        "sd": 50
+      },
+      {
+        "teamA": "Carl’s Game Day Scenario (Moss)",
+        "teamB": "Deez Nuts (Josh)",
+        "rosterA": 4,
+        "rosterB": 10,
+        "projA": 117.29550000000002,
+        "projB": 142.757,
+        "probA": 30.52955022059863,
+        "probB": 69.47044977940138,
+        "margin": 25.461499999999987,
+        "fallbackA": false,
+        "fallbackB": false,
+        "sd": 50
+      },
+      {
+        "teamA": "Hammond (rags to riches) (Jason)",
+        "teamB": "Skeletor Hates PPR (Todd)",
+        "rosterA": 1,
+        "rosterB": 6,
+        "projA": 111.5105,
+        "projB": 132.4805,
+        "probA": 33.74619527263245,
+        "probB": 66.25380472736755,
+        "margin": 20.970000000000013,
+        "fallbackA": false,
+        "fallbackB": false,
+        "sd": 50
+      },
+      {
+        "teamA": "The Juicer (Cronk)",
+        "teamB": "Bears4ever (Luke)",
+        "rosterA": 2,
+        "rosterB": 3,
+        "projA": 118.6245,
+        "projB": 141.305,
+        "probA": 32.50548008634072,
+        "probB": 67.49451991365927,
+        "margin": 22.68050000000001,
+        "fallbackA": false,
+        "fallbackB": false,
+        "sd": 50
+      },
+      {
+        "teamA": "Its so Fine (Alex)",
+        "teamB": "Gator Nuggets (Randy)",
+        "rosterA": 8,
+        "rosterB": 9,
+        "projA": 116.19649999999999,
+        "projB": 98.812,
+        "probA": 63.59634306165336,
+        "probB": 36.40365693834664,
+        "margin": 17.38449999999999,
+        "fallbackA": false,
+        "fallbackB": false,
+        "sd": 50
+      }
+    ],
+    "gow": null,
+    "power": {
+      "rankings": [
+        {
+          "roster_id": 7,
+          "wins": 12,
+          "losses": 2,
+          "ties": 0,
+          "seasonAvg": 184.27142857142854,
+          "recentAvg": 185.35,
+          "powerScore": 100
+        },
+        {
+          "roster_id": 3,
+          "wins": 9,
+          "losses": 5,
+          "ties": 0,
+          "seasonAvg": 169.12142857142857,
+          "recentAvg": 169.5,
+          "powerScore": 77.77777777777779
+        },
+        {
+          "roster_id": 2,
+          "wins": 10,
+          "losses": 4,
+          "ties": 0,
+          "seasonAvg": 171.6,
+          "recentAvg": 158.7,
+          "powerScore": 75.55555555555556
+        },
+        {
+          "roster_id": 1,
+          "wins": 8,
+          "losses": 6,
+          "ties": 0,
+          "seasonAvg": 157.65,
+          "recentAvg": 183.9333333333333,
+          "powerScore": 73.33333333333331
+        },
+        {
+          "roster_id": 6,
+          "wins": 8,
+          "losses": 6,
+          "ties": 0,
+          "seasonAvg": 150.62857142857143,
+          "recentAvg": 158.91666666666666,
+          "powerScore": 48.888888888888886
+        },
+        {
+          "roster_id": 8,
+          "wins": 5,
+          "losses": 9,
+          "ties": 0,
+          "seasonAvg": 152.55714285714288,
+          "recentAvg": 162.08333333333334,
+          "powerScore": 42.222222222222214
+        },
+        {
+          "roster_id": 10,
+          "wins": 5,
+          "losses": 9,
+          "ties": 0,
+          "seasonAvg": 157.3285714285714,
+          "recentAvg": 133.43333333333334,
+          "powerScore": 30
+        },
+        {
+          "roster_id": 5,
+          "wins": 8,
+          "losses": 6,
+          "ties": 0,
+          "seasonAvg": 140.6142857142857,
+          "recentAvg": 140.28333333333333,
+          "powerScore": 24.444444444444443
+        },
+        {
+          "roster_id": 4,
+          "wins": 4,
+          "losses": 10,
+          "ties": 0,
+          "seasonAvg": 145.14642857142857,
+          "recentAvg": 141.48333333333332,
+          "powerScore": 21.111111111111107
+        },
+        {
+          "roster_id": 9,
+          "wins": 1,
+          "losses": 13,
+          "ties": 0,
+          "seasonAvg": 140.91785714285714,
+          "recentAvg": 135.23333333333332,
+          "powerScore": 6.666666666666666
+        }
+      ],
+      "prevRanks": {
+        "1": 4,
+        "2": 3,
+        "3": 2,
+        "4": 9,
+        "5": 5,
+        "6": 8,
+        "7": 1,
+        "8": 6,
+        "9": 10,
+        "10": 7
+      },
+      "dataWeek": 14
+    }
   }
 }
