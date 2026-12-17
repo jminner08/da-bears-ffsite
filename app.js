@@ -190,6 +190,8 @@ async function fetchSleeperLive(leagueId) {
   // projected bracket from current seeds instead.
   let winners_bracket = [];
   try { winners_bracket = await getJson(`${base}/league/${leagueId}/winners_bracket`) || []; } catch (e) { winners_bracket = []; }
+  let losers_bracket = [];
+  try { losers_bracket = await getJson(`${base}/league/${leagueId}/losers_bracket`) || []; } catch (e) { losers_bracket = []; }
 
   // Current NFL week/season type, so Power Rankings can tell which weeks are
   // actually FINAL (a week with games still in progress isn't final yet).
@@ -251,6 +253,7 @@ async function fetchSleeperLive(leagueId) {
     transactions,
     players,
     winners_bracket,
+    losers_bracket,
     nfl_week: nflState ? nflState.week : null,
     nfl_season_type: nflState ? nflState.season_type : null,
     nfl_season: nflState ? nflState.season : null,
@@ -503,6 +506,7 @@ function renderCurrent() {
     const wk = state.current.matchups_by_week[String(lastWeek)];
     const byMatchupId = {};
     wk.forEach(m => {
+      if (m.matchup_id == null) return;
       if (!byMatchupId[m.matchup_id]) byMatchupId[m.matchup_id] = [];
       byMatchupId[m.matchup_id].push(m);
     });
@@ -529,8 +533,10 @@ function renderCurrent() {
       const isGow = gowPair && gowPair.has(a.roster_id) && gowPair.has(b.roster_id);
       const aStar = top10ThisWeek.has(a.roster_id) ? ' *' : '';
       const bStar = top10ThisWeek.has(b.roster_id) ? ' *' : '';
+      const gameLabel = playoffLabelForPair(lastWeek, a.roster_id, b.roster_id);
       return `<div class="card matchup-card${isGow ? ' game-of-week' : ''}">
         ${isGow ? `<div class="gow-badge">🔥 Game of the Week</div>` : ''}
+        ${gameLabel ? `<div class="card-label">${gameLabel}</div>` : ''}
         <div class="matchup-row"><span class="name">${teamByRoster[a.roster_id] || a.roster_id}</span><span class="stat">${resultA} ${scoreA.toFixed(1)}${aStar}</span></div>
         <div class="matchup-row"><span class="name">${teamByRoster[b.roster_id] || b.roster_id}</span><span class="stat">${resultB} ${scoreB.toFixed(1)}${bStar}</span></div>
       </div>`;
@@ -626,7 +632,7 @@ function computeStandingsThroughWeek(maxWeek) {
   completedWeeksList().filter(w => w <= maxWeek).forEach(w => {
     const wk = state.current.matchups_by_week[String(w)];
     const byMatchup = {};
-    wk.forEach(m => { (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
+    wk.forEach(m => { if (m.matchup_id == null) return; (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
     Object.values(byMatchup).forEach(pair => {
       if (pair.length < 2) return;
       const [a, b] = pair;
@@ -894,7 +900,7 @@ function getTeamLastResult(rosterId, beforeWeek) {
     const wk = state.current.matchups_by_week[String(w)];
     const entry = wk.find(m => m.roster_id === rosterId);
     if (!entry) continue;
-    const opp = wk.find(m => m.matchup_id === entry.matchup_id && m.roster_id !== rosterId);
+    const opp = entry.matchup_id == null ? null : wk.find(m => m.matchup_id === entry.matchup_id && m.roster_id !== rosterId);
     if (!opp) continue;
     const score = entry.points || 0, oppScore = opp.points || 0;
     const result = score > oppScore ? 'W' : (score < oppScore ? 'L' : 'T');
@@ -966,7 +972,12 @@ function saveEberflusOverride(week, value) { saveLockedKey(`${state.current.seas
 
 function getLockedPreview(week) {
   if (!state.current) return null;
-  return loadLockedPreviews()[`${state.current.season}:${week}`] || null;
+  const lock = loadLockedPreviews()[`${state.current.season}:${week}`] || null;
+  // A playoff-week lock taken before Sleeper set the bracket (Sleeper shows
+  // placeholder pairings until then) doesn't match the real games: ignore it,
+  // and the next Force Update re-locks the week with the right ones.
+  if (lock && Number(week) >= PLAYOFF_FIRST_WEEK && Array.isArray(lock.previews) && !lockMatchesBracket(lock, Number(week))) return null;
+  return lock;
 }
 
 /* Frozen copy of the Week N power rankings (built from completed results
@@ -1155,7 +1166,7 @@ function getHeadToHead(rosterA, rosterB, beforeWeek) {
     const wk = state.current.matchups_by_week[String(w)];
     const entryA = wk.find(m => m.roster_id === rosterA);
     if (!entryA) continue;
-    const entryB = wk.find(m => m.matchup_id === entryA.matchup_id && m.roster_id === rosterB);
+    const entryB = entryA.matchup_id == null ? null : wk.find(m => m.matchup_id === entryA.matchup_id && m.roster_id === rosterB);
     if (!entryB) continue;
     return { week: w, scoreA: entryA.points || 0, scoreB: entryB.points || 0, year: Number(state.current.season) };
   }
@@ -1212,8 +1223,20 @@ function computeMatchupPreviews(week, ignoreLock = false) {
   const teamByRoster = {};
   c.teams.forEach(t => { teamByRoster[t.roster_id] = liveTeamLabel(t); });
 
-  const byMatchup = {};
-  wk.forEach(m => { (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
+  // Playoff weeks: pairings come from the winners + toilet bowl brackets,
+  // not Sleeper's matchup ids (byes and not-yet-set games have none).
+  let pairs;
+  if (week >= PLAYOFF_FIRST_WEEK) {
+    const sched = playoffSchedule();
+    if (!sched) return [];
+    const entry = (id) => wk.find(m => m.roster_id === id) || { roster_id: id, starters: [] };
+    pairs = sched.games.filter(g => g.week === week && g.t1 != null && g.t2 != null)
+      .map(g => Object.assign([entry(g.t1), entry(g.t2)], { label: g.label }));
+  } else {
+    const byMatchup = {};
+    wk.forEach(m => { if (m.matchup_id == null) return; (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
+    pairs = Object.values(byMatchup).filter(pair => pair.length >= 2);
+  }
 
   // A starter contributes to the projection only if it's a real player with
   // a published projection that week -- an unfilled roster slot (Sleeper
@@ -1246,9 +1269,9 @@ function computeMatchupPreviews(week, ignoreLock = false) {
     return { total, variance, usedFallback };
   };
 
-  return Object.values(byMatchup)
-    .filter(pair => pair.length >= 2)
-    .map(([a, b]) => {
+  return pairs
+    .map((pair) => {
+      const [a, b] = pair;
       const pa = teamProjection(a);
       const pb = teamProjection(b);
       const diff = pa.total - pb.total;
@@ -1267,6 +1290,7 @@ function computeMatchupPreviews(week, ignoreLock = false) {
         fallbackA: pa.usedFallback,
         fallbackB: pb.usedFallback,
         sd,
+        label: pair.label || null,
       };
     });
 }
@@ -1301,8 +1325,10 @@ function renderPreviewSection() {
     const lastB = getTeamLastResult(p.rosterB, selectedPreviewWeek);
     const h2h = getHeadToHead(p.rosterA, p.rosterB, selectedPreviewWeek);
 
+    const gameLabel = p.label || playoffLabelForPair(selectedPreviewWeek, p.rosterA, p.rosterB);
     const projectionsCard = `<div class="card matchup-card${isGow ? ' game-of-week' : ''}">
       ${isGow ? `<div class="gow-badge">🔥 Game of the Week</div>` : ''}
+      ${gameLabel ? `<div class="card-label">${gameLabel}</div>` : ''}
       <div class="matchup-row"><span class="name">${p.teamA}</span><span class="stat">${p.projA.toFixed(1)} — ${aFav ? `<strong>${p.probA.toFixed(0)}%</strong>` : `${p.probA.toFixed(0)}%`}</span></div>
       ${p.fallbackA ? `<div class="matchup-last">Lineup/projections unavailable — using season avg</div>` : ''}
       <div class="matchup-last">${lastResultLine(lastA)}</div>
@@ -1340,7 +1366,7 @@ function renderPreviewSection() {
       ${weeks.map(w => `<button data-week="${w}" class="${w === selectedPreviewWeek ? 'active' : ''}">Wk ${w}</button>`).join('')}
     </div>
     <p class="card-note" style="margin:8px 0 16px;">Win % and margins are estimates from Sleeper's player projections, not guarantees — treat close ones as coin flips. "Last Meeting" checks this season first, then past seasons where available.${scoringNote}${lockNote}</p>
-    <div class="preview-grid">${cards || '<p class="card-note">No matchup data for this week yet.</p>'}</div>
+    ${playoffPreviewExtras(selectedPreviewWeek, cards)}
   `;
 
   el.querySelectorAll('.year-select button').forEach(btn => {
@@ -1691,7 +1717,7 @@ function computeLiveWeeklyAwards(week) {
   let eberflusSource = null;
   const lossMargin = {};
   const byMatchup = {};
-  wk.forEach(m => { (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
+  wk.forEach(m => { if (m.matchup_id == null) return; (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
 
   wk.forEach(m => {
     const score = m.points || 0;
@@ -2794,7 +2820,7 @@ function computePlayoffPicture() {
 
   const pairsOf = (wk) => {
     const byMatchup = {};
-    (wk || []).forEach(m => { (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
+    (wk || []).forEach(m => { if (m.matchup_id == null) return; (byMatchup[m.matchup_id] = byMatchup[m.matchup_id] || []).push(m); });
     return Object.values(byMatchup).filter(p => p.length === 2);
   };
 
@@ -2977,6 +3003,8 @@ function renderPlayoffs() {
       <div class="po-right">
         <h2 class="section-title">Playoff Bracket</h2>
         ${pp.method === 'unknown' ? '<p class="card-note">The bracket appears once the playoff picture can be worked out.</p>' : renderBracketHtml(pp, seedOf)}
+        <h2 class="section-title" style="margin-top:28px;">🚽 Toilet Bowl</h2>
+        ${pp.method === 'unknown' ? '<p class="card-note">The toilet bowl appears once the playoff picture can be worked out.</p>' : renderToiletBowlHtml(pp, seedOf)}
       </div>
     </div>
   `;
@@ -3044,8 +3072,49 @@ function bracketAvatar(team) {
     : `<span class="bk-av bk-av-blank">?</span>`;
 }
 
-function renderBracketHtml(pp, seedOf) {
-  ensureBracketStyles();
+/* ---- Playoff schedule (Weeks 15-17) ----
+   Winners bracket (seeds 1-6): Week 15 quarterfinals (1 and 2 on bye),
+   Week 16 semifinals + 5th/6th, Week 17 Championship + 3rd/4th.
+   Toilet bowl (seeds 7-10, commissioner's rules): Week 15 7v10 and 8v9;
+   Week 16 the two WINNERS play for 7th/8th and the two LOSERS play the
+   Toilet Bowl (its loser finishes last). No toilet games in Week 17.
+   Teams for later rounds are filled in from Sleeper when it has them, or
+   from the final scores once a week is complete. */
+
+function playoffWeekScore(rosterId, week) {
+  const m = ((state.current.matchups_by_week || {})[String(week)] || []).find(x => x.roster_id === rosterId);
+  return m ? (m.points || 0) : null;
+}
+
+// Fill each game's empty slots from its feeder games, and decide finished
+// games from the scores. trustSleeperResult: use Sleeper's w/l when present
+// (winners bracket); the toilet bowl always decides from the scores.
+function resolveBracket(matches, trustSleeperResult) {
+  const out = matches.map(m => ({ ...m }));
+  const byM = new Map(out.map(m => [m.m, m]));
+  const done = completedWeeksList();
+  out.sort((a, b) => a.r - b.r || a.m - b.m).forEach(m => {
+    ['t1', 't2'].forEach(k => {
+      const from = m[`${k}_from`];
+      if (m[k] != null || !from) return;
+      const src = byM.get(from.w != null ? from.w : from.l);
+      if (!src) return;
+      const v = from.w != null ? src.w : src.l;
+      if (v != null) m[k] = v;
+    });
+    if (!trustSleeperResult) { m.w = null; m.l = null; }
+    if ((m.w == null || m.l == null) && m.t1 != null && m.t2 != null) {
+      const week = PLAYOFF_FIRST_WEEK + m.r - 1;
+      if (done.includes(week)) {
+        const a = playoffWeekScore(m.t1, week), b = playoffWeekScore(m.t2, week);
+        if (a != null && b != null && a !== b) { m.w = a > b ? m.t1 : m.t2; m.l = a > b ? m.t2 : m.t1; }
+      }
+    }
+  });
+  return out.sort((a, b) => a.r - b.r || a.m - b.m);
+}
+
+function winnersBracketMatches(pp) {
   const c = state.current;
   const sb = Array.isArray(c.winners_bracket) ? c.winners_bracket : [];
   const sleeperReady = sb.some(m => m.r === 1 && m.t1 != null);
@@ -3053,7 +3122,7 @@ function renderBracketHtml(pp, seedOf) {
   // Projected layout matches Sleeper's (confirmed against this league's
   // Sleeper bracket): no re-seeding, 1 seed gets the 4/5 winner, plus 5th-
   // and 3rd-place games.
-  const matches = sleeperReady ? sb : [
+  const raw = sleeperReady ? sb : [
     { r: 1, m: 1, t1: s[3], t2: s[4] },
     { r: 1, m: 2, t1: s[2], t2: s[5] },
     { r: 2, m: 3, t1: s[0], t2: null, t2_from: { w: 1 } },
@@ -3062,10 +3131,110 @@ function renderBracketHtml(pp, seedOf) {
     { r: 3, m: 6, t1: null, t2: null, t1_from: { w: 3 }, t2_from: { w: 4 }, p: 1 },
     { r: 3, m: 7, t1: null, t2: null, t1_from: { l: 3 }, t2_from: { l: 4 }, p: 3 },
   ];
-  const byM = new Map(matches.map(m => [m.m, m]));
-  const weekOf = (r) => PLAYOFF_FIRST_WEEK + r - 1;
-  const shortName = (id) => (teamByRosterId(id) || {}).team_name || `Roster ${id}`;
+  return { matches: resolveBracket(raw, true), official: sleeperReady };
+}
 
+function toiletBracketMatches(pp) {
+  const c = state.current;
+  const lb = Array.isArray(c.losers_bracket) ? c.losers_bracket : [];
+  const r1 = lb.filter(m => m.r === 1 && m.t1 != null && m.t2 != null).sort((a, b) => a.m - b.m);
+  const s = pp.seeds;
+  let first;
+  if (r1.length === 2) first = r1.map(m => [m.t1, m.t2]);
+  else if (s.length >= PLAYOFF_TEAMS + 4) first = [[s[6], s[9]], [s[7], s[8]]];
+  else return null;
+  const raw = [
+    { r: 1, m: 1, t1: first[0][0], t2: first[0][1] },
+    { r: 1, m: 2, t1: first[1][0], t2: first[1][1] },
+    { r: 2, m: 3, t1: null, t2: null, t1_from: { w: 1 }, t2_from: { w: 2 }, p: 7 },
+    { r: 2, m: 4, t1: null, t2: null, t1_from: { l: 1 }, t2_from: { l: 2 }, p: 9 },
+  ];
+  return { matches: resolveBracket(raw, false), official: r1.length === 2 };
+}
+
+function winnersGameTitle(m) {
+  return m.p === 1 ? '🏆 Championship' : m.p === 3 ? '3rd / 4th Place' : m.p === 5 ? '5th / 6th Place'
+    : m.r === 1 ? `Quarterfinal · Game ${m.m}` : `Semifinal · Game ${m.m}`;
+}
+function toiletGameTitle(m) {
+  return m.p === 9 ? '🚽 Toilet Bowl (9th / 10th)' : m.p === 7 ? '7th / 8th Place' : `Toilet Bowl Rd 1 · Game ${m.m}`;
+}
+
+function playoffSchedule() {
+  const pp = computePlayoffPicture();
+  if (!pp || pp.method === 'unknown') return null;
+  const W = winnersBracketMatches(pp);
+  const T = toiletBracketMatches(pp);
+  const games = [];
+  const add = (list, bracket, titleFn) => {
+    const byM = new Map(list.map(m => [m.m, m]));
+    list.forEach(m => games.push({
+      week: PLAYOFF_FIRST_WEEK + m.r - 1, bracket, label: titleFn(m), m, byM, titleFn,
+      t1: m.t1, t2: m.t2,
+    }));
+  };
+  add(W.matches, 'winners', winnersGameTitle);
+  if (T) add(T.matches, 'toilet', toiletGameTitle);
+  const byes = { [PLAYOFF_FIRST_WEEK]: pp.seeds.slice(0, PLAYOFF_BYES) };
+  return { pp, games, byes, winners: W, toilet: T };
+}
+
+function playoffLabelForPair(week, a, b) {
+  if (Number(week) < PLAYOFF_FIRST_WEEK) return null;
+  const sched = playoffSchedule();
+  if (!sched) return null;
+  const g = sched.games.find(x => x.week === Number(week) && ((x.t1 === a && x.t2 === b) || (x.t1 === b && x.t2 === a)));
+  return g ? g.label : null;
+}
+
+function lockMatchesBracket(lock, week) {
+  const sched = playoffSchedule();
+  if (!sched) return true;
+  const key = (a, b) => [a, b].sort((x, y) => x - y).join('-');
+  const want = new Set(sched.games.filter(g => g.week === week && g.t1 != null && g.t2 != null).map(g => key(g.t1, g.t2)));
+  const have = new Set((lock.previews || []).map(p => key(p.rosterA, p.rosterB)));
+  return want.size === have.size && [...want].every(k => have.has(k));
+}
+
+function shortTeamName(id) { return (teamByRosterId(id) || {}).team_name || `Roster ${id}`; }
+
+// "Winner of Game 1: A / B" for a slot whose team isn't known yet.
+function feederText(from, byM, titleFn) {
+  if (!from) return '';
+  const src = byM.get(from.w != null ? from.w : from.l);
+  if (!src) return '';
+  const kind = from.w != null ? 'Winner' : 'Loser';
+  const names = src.t1 != null && src.t2 != null ? `: ${shortTeamName(src.t1)} / ${shortTeamName(src.t2)}` : '';
+  return `${kind} of ${titleFn(src).replace(/^.*· /, '')}${names}`;
+}
+
+// Weekly Preview additions for playoff weeks: games whose teams aren't set
+// yet, and the teams on bye.
+function playoffPreviewExtras(week, cards) {
+  const grid = (inner) => `<div class="preview-grid">${inner || '<p class="card-note">No matchup data for this week yet.</p>'}</div>`;
+  if (week < PLAYOFF_FIRST_WEEK) return grid(cards);
+  const sched = playoffSchedule();
+  if (!sched) return grid(cards);
+  const label = (id) => { const t = teamByRosterId(id); return t ? liveTeamLabel(t) : `Roster ${id}`; };
+  const seedOf = new Map(sched.pp.seeds.map((id, i) => [id, i + 1]));
+  const tbd = sched.games.filter(g => g.week === week && (g.t1 == null || g.t2 == null)).map(g => {
+    const side = (k) => g.m[k] != null
+      ? `<div class="matchup-row"><span class="name">#${seedOf.get(g.m[k])} ${label(g.m[k])}</span><span class="stat"></span></div>`
+      : `<div class="matchup-row"><span class="name">TBD</span><span class="stat"></span></div><div class="matchup-last">${feederText(g.m[`${k}_from`], g.byM, g.titleFn)}</div>`;
+    return `<div class="matchup-pair"><div class="card matchup-card">
+      <div class="card-label">${g.label}</div>
+      ${side('t1')}${side('t2')}
+      <p class="card-note" style="margin-top:6px;">Projections appear once both teams are set.</p>
+    </div></div>`;
+  }).join('');
+  const byes = (sched.byes[week] || []);
+  const byeNote = byes.length ? `<p class="card-note" style="margin-top:12px;">👑 On bye this week: ${byes.map(id => `#${seedOf.get(id)} ${label(id)}`).join(' · ')}</p>` : '';
+  const out = week === PLAYOFF_FIRST_WEEK + 2 ? `<p class="card-note" style="margin-top:4px;">Week ${week} has only the Championship and 3rd/4th place games; everyone else is done.</p>` : '';
+  return grid(cards + tbd) + byeNote + out;
+}
+
+function bracketKit(pp, seedOf, byM, titleFn) {
+  const weekOf = (r) => PLAYOFF_FIRST_WEEK + r - 1;
   const teamLine = (id, week, match) => {
     const t = teamByRosterId(id);
     const label = t ? liveTeamLabel(t) : `Roster ${id}`;
@@ -3081,21 +3250,25 @@ function renderBracketHtml(pp, seedOf) {
     </div>`;
   };
   const tbdLine = (from) => {
-    const src = from ? byM.get(from.w != null ? from.w : from.l) : null;
-    const kind = from && from.w != null ? 'Winner' : 'Loser';
-    const names = src && src.t1 != null && src.t2 != null ? `${shortName(src.t1)} / ${shortName(src.t2)}` : '';
-    const sub = src ? `${kind} of Game ${src.m}${names ? `: ${names}` : ''}` : '';
+    const sub = feederText(from, byM, titleFn);
     return `<div class="bk-team"><span class="bk-seed"></span><span class="bk-av bk-av-blank">?</span><span class="bk-name">TBD${sub ? `<span class="bk-sub" title="${sub.replace(/"/g, '&quot;')}">${sub}</span>` : ''}</span><span class="bk-score"></span></div>`;
   };
-  const title = (m) => m.p === 1 ? '🏆 Championship' : m.p === 3 ? '3rd Place' : m.p === 5 ? '5th Place' : `Game ${m.m}`;
-  const card = (m) => `<div class="card bk-card${m.p === 1 ? ' bk-final' : ''}">
-      <div class="bk-title">${title(m)}</div>
+  const card = (m, extraClass = '') => `<div class="card bk-card${m.p === 1 ? ' bk-final' : ''}${extraClass}">
+      <div class="bk-title">${titleFn(m)}</div>
       ${['t1', 't2'].map(k => m[k] != null ? teamLine(m[k], weekOf(m.r), m) : tbdLine(m[`${k}_from`])).join('')}
     </div>`;
   const byeCard = (id, week) => `<div class="card bk-card">
       ${teamLine(id, week, null)}
       <div class="bk-bye">BYE</div>
     </div>`;
+  return { weekOf, card, byeCard };
+}
+
+function renderBracketHtml(pp, seedOf) {
+  ensureBracketStyles();
+  const { matches, official: sleeperReady } = winnersBracketMatches(pp);
+  const byM = new Map(matches.map(m => [m.m, m]));
+  const { weekOf, card, byeCard } = bracketKit(pp, seedOf, byM, winnersGameTitle);
 
   // Draw the winners' path as a tree from the championship back to Round 1,
   // so each game sits between the two games (or bye) that feed it.
@@ -3118,7 +3291,7 @@ function renderBracketHtml(pp, seedOf) {
   const header = rounds.map((r, i) => `${i ? '<div class="bk-gap"></div>' : ''}<div class="bk-col-head">Week ${weekOf(r)}${r === maxR ? ' · Final' : r === maxR - 1 ? ' · Semis' : ' · Round 1'}</div>`).join('');
   const placementRow = placement.length ? `<div class="bk-row">${rounds.map((r, i) => {
       const games = placement.filter(m => m.r === r);
-      return `${i ? '<div class="bk-gap"></div>' : ''}<div style="flex:0 0 290px; width:290px; display:flex; flex-direction:column; gap:14px;">${games.map(card).join('')}</div>`;
+      return `${i ? '<div class="bk-gap"></div>' : ''}<div style="flex:0 0 290px; width:290px; display:flex; flex-direction:column; gap:14px;">${games.map(m => card(m)).join('')}</div>`;
     }).join('')}</div>` : '';
 
   const champ = final && final.w != null ? `<p class="bk-champ">🏆 Champion: <strong>${liveTeamLabel(teamByRosterId(final.w) || { team_name: `Roster ${final.w}` })}</strong></p>` : '';
@@ -3133,6 +3306,22 @@ function renderBracketHtml(pp, seedOf) {
       <div class="bk-row">${header}</div>
       ${final ? node(final) : ''}
       ${placementRow}
+    </div></div>`;
+}
+
+function renderToiletBowlHtml(pp, seedOf) {
+  ensureBracketStyles();
+  const T = toiletBracketMatches(pp);
+  if (!T) return '<p class="card-note">The toilet bowl appears once seeds 7–10 are known.</p>';
+  const byM = new Map(T.matches.map(m => [m.m, m]));
+  const { weekOf, card } = bracketKit(pp, seedOf, byM, toiletGameTitle);
+  const col = (r) => `<div style="flex:0 0 290px; width:290px; display:flex; flex-direction:column; gap:14px;">${T.matches.filter(m => m.r === r).map(m => card(m)).join('')}</div>`;
+  const tb = T.matches.find(m => m.p === 9);
+  const last = tb && tb.l != null ? `<p class="bk-champ">🚽 Last place: <strong>${liveTeamLabel(teamByRosterId(tb.l) || { team_name: `Roster ${tb.l}` })}</strong></p>` : '';
+  return `${last}<p class="card-note" style="margin-bottom:12px;">Seeds 7–10. Week ${weekOf(1)} winners play for 7th/8th; losers drop into the Toilet Bowl, and its loser finishes last. ${T.official ? 'Round 1 pairings from Sleeper.' : 'If the season ended today.'}</p>
+    <div class="bk-wrap"><div class="bk-inner">
+      <div class="bk-row"><div class="bk-col-head">Week ${weekOf(1)} · Round 1</div><div class="bk-gap"></div><div class="bk-col-head">Week ${weekOf(2)} · Final</div></div>
+      <div class="bk-row">${col(1)}<div class="bk-gap"></div>${col(2)}</div>
     </div></div>`;
 }
 
