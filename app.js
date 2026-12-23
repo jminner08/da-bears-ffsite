@@ -970,6 +970,17 @@ function getEberflusOverride(week) {
 }
 function saveEberflusOverride(week, value) { saveLockedKey(`${state.current.season}:${week}:eberflus`, value); }
 
+// Game of the Week override for any week, playoffs included. Stored under
+// "<season>:<week>:gow" so re-locking or unlocking a week can't undo it.
+//   { mode: 'none' }              -> no Game of the Week
+//   { mode: 'game', pair: [A,B] } -> the game between those two roster ids
+//   no key / null                 -> Auto (closest projected; none in playoffs)
+function getGowOverride(week) {
+  if (!state.current) return null;
+  return loadLockedPreviews()[`${state.current.season}:${week}:gow`] || null;
+}
+function saveGowOverride(week, value) { saveLockedKey(`${state.current.season}:${week}:gow`, value); }
+
 function getLockedPreview(week) {
   if (!state.current) return null;
   const lock = loadLockedPreviews()[`${state.current.season}:${week}`] || null;
@@ -1148,6 +1159,14 @@ function pickGameOfWeek(previews, week) {
 }
 
 function computeGameOfWeekPair(week) {
+  const ov = getGowOverride(week);
+  if (ov && ov.mode === 'none') return null;
+  if (ov && ov.mode === 'game' && Array.isArray(ov.pair)) return new Set(ov.pair);
+  return autoGameOfWeekPair(week);
+}
+
+// What Auto gives: the locked pick, else the closest projected matchup.
+function autoGameOfWeekPair(week) {
   if (week > 14) return null;
   const locked = getLockedPreview(week);
   if (locked && locked.gow) return new Set(locked.gow);
@@ -2380,8 +2399,14 @@ function renderSetup() {
     </div>
 
     <div class="card">
+      <strong>Game of the Week — weekly override</strong>
+      <p class="card-note">Auto picks the closest projected matchup in Weeks 1–14 and nothing in the playoffs. Override it to feature any game, in any week. Overrides publish to GitHub along with the locks.</p>
+      ${liveYear && weeks.length ? `<div id="gow-admin-body"></div>` : `<p class="card-note">No live season data yet — pull a season above first.</p>`}
+    </div>
+
+    <div class="card">
       <strong>Lock weekly projections</strong>
-      <p class="card-note">Freezes a week's matchup projections, win %, and Game of the Week so they stop changing once games start. Lock before kickoff (the Game of the Week can be corrected afterward).</p>
+      <p class="card-note">Freezes a week's matchup projections, win %, and Game of the Week so they stop changing once games start. Lock before kickoff. To change the Game of the Week, use the override above.</p>
       ${liveYear && weeks.length ? `<div id="lock-admin-body"></div>` : `<p class="card-note">No live season data yet — pull a season above first.</p>`}
     </div>
 
@@ -2418,6 +2443,7 @@ function renderSetup() {
     }
     renderRockyAdmin(liveYear, weeks);
     renderEberflusAdmin(weeks);
+    renderGowAdmin(weeks);
     renderLockAdmin(weeks);
   }
 
@@ -2587,23 +2613,13 @@ function renderLockAdmin(weeks, message) {
   const week = selectedLockWeek;
   const locked = getLockedPreview(week);
   const live = computeMatchupPreviews(week, true);
-  const shown = locked ? locked.previews : live;
   const gow = locked && locked.gow ? locked.gow : pickGameOfWeek(live, week);
-  const gowValue = gow ? `${gow[0]}-${gow[1]}` : '';
-  const selectStyle = "flex:1; min-width:220px; background:var(--felt); border:1px solid var(--felt-line); color:var(--chalk); border-radius:6px; padding:6px 10px; font-family:'IBM Plex Mono',monospace;";
 
   body.innerHTML = `
     <div class="year-select">
       ${weeks.map(w => `<button data-lockweek="${w}" class="${w === week ? 'active' : ''}">${getLockedPreview(w) ? '🔒 ' : ''}Wk ${w}</button>`).join('')}
     </div>
     <p class="card-note" style="margin:10px 0;">${locked ? `🔒 Week ${week} locked ${locked.lockedAt} — power rankings ${locked.power ? 'locked too.' : 'NOT locked yet.'}` : `Week ${week} is not locked — its preview still updates with Sleeper's data.`}</p>
-    ${week <= 14 && shown.length ? `
-      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-        <span class="card-note">Game of the Week:</span>
-        <select id="lock-gow" style="${selectStyle}">
-          ${shown.map(p => `<option value="${p.rosterA}-${p.rosterB}" ${`${p.rosterA}-${p.rosterB}` === gowValue ? 'selected' : ''}>${p.teamA} vs ${p.teamB}</option>`).join('')}
-        </select>
-      </div>` : ''}
     ${locked ? `
       <div class="card-note" style="margin-top:14px;"><strong>Projected scores</strong> — edit any that have drifted from what you locked. Win % and margin recalculate when you save.</div>
       ${locked.previews.map((p, i) => `
@@ -2622,7 +2638,6 @@ function renderLockAdmin(weeks, message) {
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:center;">
       ${locked
         ? `${!locked.power && week >= 2 ? `<button id="lock-power" class="update-btn">Lock power rankings too</button>` : ''}
-           <button id="lock-update-gow" class="update-btn">Update Game of the Week</button>
            <button id="lock-relock" class="update-btn">Re-lock with current data</button>
            <button id="lock-unlock" class="update-btn">Unlock</button>`
         : `<button id="lock-lock" class="update-btn">🔒 Lock Week ${week}</button>`}
@@ -2630,14 +2645,10 @@ function renderLockAdmin(weeks, message) {
     </div>
   `;
 
-  const readGow = () => {
-    const sel = document.getElementById('lock-gow');
-    if (!sel || !sel.value) return null;
-    return sel.value.split('-').map(Number);
-  };
   const refreshAll = async (msg) => {
     renderWeeklyPreview();
     renderCurrent();
+    renderGowAdmin(weeks);
     renderLockAdmin(weeks, msg);
     const pub = await autoPublish();
     const el = document.getElementById('lock-msg');
@@ -2649,7 +2660,7 @@ function renderLockAdmin(weeks, message) {
   });
   const doLock = () => {
     const power = snapshotPowerRankings(week);
-    saveLockedPreview(week, { lockedAt: new Date().toLocaleString(), previews: live, gow: readGow(), power });
+    saveLockedPreview(week, { lockedAt: new Date().toLocaleString(), previews: live, gow, power });
     refreshAll(week < 2 ? `✓ Week ${week} locked`
       : power ? `✓ Week ${week} locked, including power rankings`
       : `✓ Week ${week} locked — but Week ${week}'s power rankings aren't final yet (Week ${week - 1} still in progress). Use "Lock power rankings too" once Force Update shows them.`);
@@ -2662,10 +2673,6 @@ function renderLockAdmin(weeks, message) {
   });
   document.getElementById('lock-lock')?.addEventListener('click', doLock);
   document.getElementById('lock-relock')?.addEventListener('click', doLock);
-  document.getElementById('lock-update-gow')?.addEventListener('click', () => {
-    saveLockedPreview(week, { ...locked, gow: readGow() });
-    refreshAll('✓ Game of the Week updated');
-  });
   document.getElementById('lock-save-scores')?.addEventListener('click', () => {
     const previews = locked.previews.map((p, i) => {
       const a = parseFloat(body.querySelector(`[data-lockproj="${i}A"]`).value);
@@ -2683,6 +2690,57 @@ function renderLockAdmin(weeks, message) {
   document.getElementById('lock-unlock')?.addEventListener('click', () => {
     saveLockedPreview(week, null);
     refreshAll(`Week ${week} unlocked`);
+  });
+}
+
+let selectedGowWeek = null;
+function renderGowAdmin(weeks, message) {
+  const body = document.getElementById('gow-admin-body');
+  if (!body) return;
+  if (!selectedGowWeek || !weeks.includes(selectedGowWeek)) {
+    const upcoming = weeks.find(w => (state.current.matchups_by_week[String(w)] || []).every(m => !m.points));
+    selectedGowWeek = upcoming ?? weeks[weeks.length - 1];
+  }
+  const week = selectedGowWeek;
+  const games = computeMatchupPreviews(week);
+  const ov = getGowOverride(week);
+  const isPair = (p, ids) => ids.has(p.rosterA) && ids.has(p.rosterB);
+  const gameText = (p) => {
+    const label = p.label || playoffLabelForPair(week, p.rosterA, p.rosterB);
+    return `${label ? `${label}: ` : ''}${p.teamA} vs ${p.teamB}`;
+  };
+  const autoPair = autoGameOfWeekPair(week);
+  const autoGame = autoPair && games.find(p => isPair(p, autoPair));
+  const chosen = ov && ov.mode === 'game' ? new Set(ov.pair) : null;
+  const sel = "flex:1; min-width:200px; background:var(--felt); border:1px solid var(--felt-line); color:var(--chalk); border-radius:6px; padding:6px 10px; font-family:'IBM Plex Mono',monospace;";
+
+  body.innerHTML = `
+    <div class="year-select">
+      ${weeks.map(w => `<button data-week="${w}" class="${w === week ? 'active' : ''}">Wk ${w}</button>`).join('')}
+    </div>
+    <p class="card-note" style="margin-top:10px;">Auto result for Wk ${week}: ${autoGame ? gameText(autoGame) : 'none'}${games.length ? '' : ' — this week\'s matchups aren\'t set yet, so there are no games to pick. Run Force Update once they are.'}</p>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; align-items:center;">
+      <select id="gow-choice" style="${sel}">
+        <option value="auto">Auto</option>
+        <option value="none" ${ov && ov.mode === 'none' ? 'selected' : ''}>No Game of the Week</option>
+        ${games.map(p => `<option value="${p.rosterA}-${p.rosterB}" ${chosen && isPair(p, chosen) ? 'selected' : ''}>${gameText(p)}</option>`).join('')}
+      </select>
+      <button id="gow-save" class="update-btn">Save</button>
+      <span id="gow-msg" class="card-note">${message || ''}</span>
+    </div>
+  `;
+
+  body.querySelectorAll('.year-select button').forEach(btn => {
+    btn.addEventListener('click', () => { selectedGowWeek = Number(btn.dataset.week); renderGowAdmin(weeks); });
+  });
+  body.querySelector('#gow-save').addEventListener('click', async () => {
+    const v = body.querySelector('#gow-choice').value;
+    saveGowOverride(week, v === 'auto' ? null : v === 'none' ? { mode: 'none' } : { mode: 'game', pair: v.split('-').map(Number) });
+    renderWeeklyPreview();
+    renderCurrent();
+    renderGowAdmin(weeks, '✓ Saved — publishing…');
+    const pub = await autoPublish();
+    renderGowAdmin(weeks, `✓ Saved${pub ? ` — ${pub}` : ' in this browser (GitHub publish not set up or turned off)'}`);
   });
 }
 
